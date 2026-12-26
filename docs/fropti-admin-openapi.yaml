@@ -13,7 +13,7 @@ info:
     name: Proprietary
 
 servers:
-  - url: https://admin.fropti.app/api/v1
+  - url: /admin/api/v1
     description: Админ-сервис
 
 tags:

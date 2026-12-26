@@ -21,7 +21,7 @@ Compose собирает образы, ждёт готовности PostgreSQL,
 | `ADMIN_BUILD_CONTEXT` | Путь к корню репозитория `admin` для Compose, по умолчанию `../admin`. |
 | `ADMIN_TRUST_PROXY` | `1` только за доверенным прокси, который **перезаписывает** `X-Forwarded-For` одним исходным IP. По умолчанию используется адрес TCP-клиента. |
 
-Направьте `/api/v1` админского HTTPS-источника на `127.0.0.1:8081` (или на заданный `ADMIN_PORT`). Прокси отдаёт UI и API с общего HTTPS-источника: cookie сессии требуют HTTPS. Healthcheck Compose проверяет `GET /api/v1/auth/registration/status`, который обращается к БД без cookie. Сразу после первой выкладки завершите бутстрап администратора. `GET /api/v1/openapi.yaml` доступен после входа.
+Настройте [внутренний Caddy](../frontend/README.md) для UI на `/admin/` и API на `/admin/api/v1/` внешнего HTTPS-источника. Go-сервис получает путь `/api/v1/` после снятия `/admin`. Healthcheck Compose проверяет `GET /api/v1/auth/registration/status`, который обращается к БД без cookie. Сразу после первой выкладки завершите бутстрап администратора. Спецификация `/admin/api/v1/openapi.yaml` доступна после входа.
 
 ### Совместимость со старым приложением
 

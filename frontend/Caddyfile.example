@@ -1,22 +1,59 @@
-admin.example.com {
-	encode zstd gzip
-	header {
-		Content-Security-Policy "default-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-		Referrer-Policy no-referrer
-		X-Content-Type-Options nosniff
-	}
-	@admin_api path /api/v1 /api/v1/*
-	handle @admin_api {
-		reverse_proxy 127.0.0.1:8081 {
-			header_up X-Forwarded-For {remote_host}
+	:80 {
+		redir /admin /admin/ 308
+		handle_path /admin/* {
+			encode gzip zstd
+			@admin_api path /api/v1 /api/v1/*
+			handle @admin_api {
+				reverse_proxy 127.0.0.1:8081
+			}
+			@admin_ui path / /index.html /app.js /app.css /mockup.css
+			handle @admin_ui {
+				root * /srv/fropti-admin
+				header {
+					Content-Security-Policy "default-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+					Referrer-Policy no-referrer
+					X-Content-Type-Options nosniff
+				}
+				file_server
+			}
+			handle {
+				respond 404
+			}
+		}
+
+		@api path /api /api/* /health /health/*
+		handle @api {
+			encode gzip zstd
+			reverse_proxy 127.0.0.1:8000
+		}
+
+		@sa path /sa /sa/*
+		handle @sa {
+			encode gzip zstd
+			reverse_proxy 127.0.0.1:3000
+		}
+
+		@app path /app /app/*
+		handle @app {
+			uri strip_prefix /app
+			encode gzip zstd
+			root * /srv/app
+			@assets path /assets/* /canvaskit/*
+			header @assets Cache-Control "public, max-age=31536000, immutable"
+			try_files {path} /index.html
+			file_server {
+				precompressed br gzip
+			}
+		}
+
+		@tg path /telegram /telegram/*
+		handle @tg {
+			reverse_proxy 127.0.0.1:8000
+		}
+
+		handle {
+			encode gzip zstd
+			root * /srv/landing
+			file_server
 		}
 	}
-	@assets path / /index.html /app.js /app.css /mockup.css
-	handle @assets {
-		root * /srv/fropti-admin
-		file_server
-	}
-	handle {
-		respond 404
-	}
-}

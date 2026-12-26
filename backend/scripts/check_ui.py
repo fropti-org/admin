@@ -130,6 +130,7 @@ def run(b):
     password = 'Browser test 123!'
     b.call('Page.navigate', url=os.environ['FROPTI_UI_URL'])
     b.text('Регистрация администратора')
+    assert b.js('location.pathname') == '/admin/'
     b.size(360, 640)
     b.no_overflow()
     b.fill('#password', 'short')

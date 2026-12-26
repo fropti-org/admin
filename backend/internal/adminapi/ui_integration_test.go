@@ -72,21 +72,27 @@ func launchCaddy(t *testing.T, ctx context.Context, root, upstream string) strin
 	if bin == "" {
 		bin = "caddy"
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	edge, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := listener.Addr().String()
-	listener.Close()
+	defer edge.Close()
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, innerAddr := edge.Addr().String(), inner.Addr().String()
+	edge.Close()
+	inner.Close()
 	config, err := os.ReadFile(filepath.Join(root, "Caddyfile.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	contents := "{\n\tadmin off\n\tauto_https disable_redirects\n\tskip_install_trust\n}\n" + strings.NewReplacer(
-		"admin.example.com {", "https://"+addr+" {\n tls internal",
+		":80 {", "http://"+innerAddr+" {",
 		"127.0.0.1:8081", strings.TrimPrefix(upstream, "http://"),
 		"/srv/fropti-admin", `"`+root+`"`,
-	).Replace(string(config))
+	).Replace(string(config)) + "\nhttps://" + addr + " {\n\ttls internal\n\treverse_proxy " + innerAddr + "\n}\n"
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Caddyfile")
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
@@ -107,7 +113,7 @@ func launchCaddy(t *testing.T, ctx context.Context, root, upstream string) strin
 	for range 100 {
 		if conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
 			conn.Close()
-			return "https://" + addr
+			return "https://" + addr + "/admin"
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
