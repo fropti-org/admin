@@ -1,0 +1,8 @@
+.git
+**/.env*
+**/*.pem
+**/admin.env
+frontend
+docs/*
+!docs/embed.go
+!docs/fropti-admin-openapi.yaml

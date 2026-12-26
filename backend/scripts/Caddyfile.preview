@@ -1,0 +1,16 @@
+{
+	admin off
+}
+
+http://127.0.0.1:8097 {
+	bind 127.0.0.1
+	@admin_api path /api/v1 /api/v1/*
+	handle @admin_api {
+		reverse_proxy 127.0.0.1:8098
+	}
+	@assets path / /index.html /app.js /app.css /mockup.css
+	handle @assets {
+		root * frontend
+		file_server
+	}
+}

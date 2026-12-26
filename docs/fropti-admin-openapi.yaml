@@ -1,0 +1,1047 @@
+openapi: 3.1.0
+
+info:
+  title: Fropti Admin API
+  version: 1.0
+  description: |
+    HTTP-контракт админ-панели fropti.
+
+    Проза — модель безопасности, статусы и переходы, сценарии экранов, словарь
+    ошибок и все доменные правила — в `docs/admin-api.md`. Этот файл содержит
+    только контракт: summary, схемы и минимальные подсказки.
+  license:
+    name: Proprietary
+
+servers:
+  - url: https://admin.fropti.app/api/v1
+    description: Админ-сервис
+
+tags:
+  - name: Auth
+    description: Бутстрап, вход и сессия администратора
+  - name: Meta
+    description: Самодокументация API
+  - name: Users
+    description: Пользователи и статус оплаты премиума
+  - name: Invoices
+    description: Счета ЮКассы и действия по оплате
+  - name: Tickets
+    description: Очередь обращений и разбор обращения
+
+security:
+  - adminSessionCookie: []
+
+paths:
+  /openapi.yaml:
+    get:
+      tags: [Meta]
+      operationId: getOpenapiDocument
+      summary: Этот документ как есть
+      responses:
+        '200':
+          description: YAML-текст этой спецификации
+          content:
+            application/yaml:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /auth/registration/status:
+    get:
+      tags: [Auth]
+      operationId: getRegistrationStatus
+      summary: Доступен ли экран регистрации
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [registration_available, state, login]
+                properties:
+                  registration_available: { type: boolean }
+                  state:
+                    type: string
+                    enum: [none, pending_totp, completed]
+                  login:
+                    description: 'Всегда `admin`; `null` при `state: none`'
+                    oneOf:
+                      - type: string
+                        const: admin
+                      - type: 'null'
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /auth/registration/account:
+    post:
+      tags: [Auth]
+      operationId: createAdminAccount
+      summary: Бутстрап, шаг 1 — пароль и TOTP-секрет
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password: { $ref: '#/components/schemas/Password' }
+      responses:
+        '201':
+          description: Аккаунт создан, ждёт подтверждения TOTP
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TotpSetup' }
+        '200':
+          description: Повтор в окне до подтверждения TOTP
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TotpSetup' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '409': { $ref: '#/components/responses/AccountExists' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /auth/registration/totp:
+    post:
+      tags: [Auth]
+      operationId: confirmTotp
+      summary: Бутстрап, шаг 2 — подтвердить код
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              additionalProperties: false
+              properties:
+                code: { $ref: '#/components/schemas/TotpCode' }
+      responses:
+        '200':
+          description: Аккаунт подтверждён, сессия установлена
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/SetSessionCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminSession' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/InvalidTotp' }
+        '409': { $ref: '#/components/responses/RegistrationNotPending' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Вход, шаг 1 — логин и пароль
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                login:
+                  type: string
+                  default: admin
+                  description: Единственный администратор — `admin`
+                password: { $ref: '#/components/schemas/Password' }
+      responses:
+        '200':
+          description: Пароль принят, требуется код TOTP
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/SetPreauthCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginPending' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/InvalidCredentials' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /auth/login/totp:
+    post:
+      tags: [Auth]
+      operationId: loginTotp
+      summary: Вход, шаг 2 — одноразовый код
+      security:
+        - adminPreauthCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              additionalProperties: false
+              properties:
+                code: { $ref: '#/components/schemas/TotpCode' }
+      responses:
+        '200':
+          description: Сессия установлена, препаут-cookie погашена
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/SetSessionClearPreauthCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminSession' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/LoginStep2Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /auth/session:
+    get:
+      tags: [Auth]
+      operationId: getSession
+      summary: Текущий администратор и срок сессии
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminSession' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/TotpNotConfirmed' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      tags: [Auth]
+      operationId: logout
+      summary: Выйти
+      description: Идемпотентно; сессионная cookie не обязательна — `401` не возвращается
+      security: []
+      responses:
+        '204':
+          description: Сессия отозвана (или её не было)
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/ClearSessionCookie' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: Список пользователей
+      parameters:
+        - $ref: '#/components/parameters/ActionRequired'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor, counts]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  next_cursor: { $ref: '#/components/schemas/NextCursor' }
+                  counts:
+                    type: object
+                    required: [action_required, total]
+                    properties:
+                      action_required: { type: integer }
+                      total: { type: integer }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}:
+    get:
+      tags: [Users]
+      operationId: getUser
+      summary: Карточка пользователя
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserDetail' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}/invoices:
+    get:
+      tags: [Invoices]
+      operationId: listUserInvoices
+      summary: Счета пользователя (вся история)
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Invoice' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    put:
+      tags: [Invoices]
+      operationId: replaceUserInvoices
+      summary: Выставить / обновить счета (транзакционно)
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InvoicesPutRequest' }
+            example:
+              calendar_month: https://yookassa.ru/my/i/4F2K9x/l
+              three_months: https://yookassa.ru/my/i/Qw71Zx/l
+              year: https://yookassa.ru/my/i/9QZ1mT/l
+      responses:
+        '200':
+          description: Сохранено
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoicesPutResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Премиум активен — снятие только через `revoke-premium` (`premium_not_active`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Ссылка не соответствует шаблону ЮКассы (`invoice_url_invalid`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error:
+                  code: invoice_url_invalid
+                  message: 'Не сохранено: в id ссылки есть дефис. Допустимы только латинские буквы и цифры.'
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}/tickets:
+    get:
+      tags: [Tickets]
+      operationId: listUserTickets
+      summary: Обращения пользователя — история «прошлых обращений»
+      description: Свежие сверху (по `updated_at`). Пагинация `limit`/`cursor` — те же соглашения, что у очереди обращений.
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Ticket' }
+                    description: 'Номер, статус, `updated_at` и остальные поля обращения; пустой массив — обращений нет'
+                  next_cursor: { $ref: '#/components/schemas/NextCursor' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Пользователь не найден (`not_found`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}/confirm-payment:
+    post:
+      tags: [Invoices]
+      operationId: confirmPayment
+      summary: Подтвердить оплату
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoice_id]
+              additionalProperties: false
+              properties:
+                invoice_id: { $ref: '#/components/schemas/EntityId' }
+      responses:
+        '200':
+          description: Оплата подтверждена, премиум активирован
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PremiumStatus'
+                  - type: object
+                    required: [invoice_id]
+                    properties:
+                      invoice_id: { $ref: '#/components/schemas/EntityId' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`invoice_not_found` / `invoice_not_presented` / `invoice_not_open`; `details.invoice_status` — когда счёт известен'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error:
+                  code: invoice_not_open
+                  message: Счёт уже оплачен или перевыставлен.
+                  details: { invoice_status: paid }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}/revoke-premium:
+    post:
+      tags: [Invoices]
+      operationId: revokePremium
+      summary: Откатить премиум
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+      responses:
+        '200':
+          description: Премиум откачен
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PremiumStatus' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Премиум не активен (`premium_not_active`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}/payment-not-received:
+    post:
+      tags: [Invoices]
+      operationId: paymentNotReceived
+      summary: Оплата не поступила — вернуть «Счета выставлены»
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+      responses:
+        '200':
+          description: Статус возвращён к «Счета выставлены»
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PremiumStatus' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Нет предъявленных счетов (`no_presented_invoices`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /users/{owner_id}/status-history:
+    get:
+      tags: [Users]
+      operationId: listUserStatusHistory
+      summary: История статусов пользователя
+      description: Новые записи сверху. Курсорная пагинация.
+      parameters:
+        - $ref: '#/components/parameters/OwnerId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/StatusEvent' }
+                  next_cursor: { $ref: '#/components/schemas/NextCursor' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /tickets:
+    get:
+      tags: [Tickets]
+      operationId: listTickets
+      summary: Очередь обращений
+      parameters:
+        - $ref: '#/components/parameters/TicketStatusFilter'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor, counts]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Ticket' }
+                  next_cursor: { $ref: '#/components/schemas/NextCursor' }
+                  counts:
+                    type: object
+                    required: [all, new, in_progress, waiting_for_user, closed]
+                    properties:
+                      all: { type: integer }
+                      new: { type: integer }
+                      in_progress: { type: integer }
+                      waiting_for_user: { type: integer }
+                      closed: { type: integer }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /tickets/{ticket_id}:
+    get:
+      tags: [Tickets]
+      operationId: getTicket
+      summary: Экран разбора обращения
+      parameters:
+        - $ref: '#/components/parameters/TicketId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TicketCard' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /tickets/{ticket_id}/take:
+    post:
+      tags: [Tickets]
+      operationId: takeTicket
+      summary: Взять в работу
+      parameters:
+        - $ref: '#/components/parameters/TicketId'
+      responses:
+        '200':
+          description: Обращение в работе
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TicketDetail' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Обращение закрыто или ждёт ответа пользователя (`ticket_not_takeable`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /tickets/{ticket_id}/messages:
+    post:
+      tags: [Tickets]
+      operationId: addTicketMessage
+      summary: Ответить пользователю или оставить заметку
+      parameters:
+        - $ref: '#/components/parameters/TicketId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              additionalProperties: false
+              properties:
+                body: { type: string, minLength: 1, maxLength: 10000 }
+                kind:
+                  type: string
+                  enum: [admin_reply, internal_note]
+                  default: admin_reply
+      responses:
+        '201':
+          description: Сообщение добавлено
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TicketDetail' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /tickets/{ticket_id}/close:
+    post:
+      tags: [Tickets]
+      operationId: closeTicket
+      summary: Закрыть обращение
+      parameters:
+        - $ref: '#/components/parameters/TicketId'
+      responses:
+        '200':
+          description: Обращение закрыто
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TicketDetail' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+components:
+  securitySchemes:
+    adminSessionCookie:
+      type: apiKey
+      in: cookie
+      name: admin_session
+      description: Сессия администратора (HttpOnly, SameSite=Strict, 7 дней). Создаётся шагом 2 входа.
+    adminPreauthCookie:
+      type: apiKey
+      in: cookie
+      name: admin_preauth
+      description: Препаут-токен между шагами входа (HttpOnly, SameSite=Strict, 5 минут, одноразовый).
+
+  headers:
+    SetSessionCookie:
+      description: '`admin_session=<opaque>; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800; Secure`'
+      schema: { type: string }
+    SetPreauthCookie:
+      description: '`admin_preauth=<opaque>; HttpOnly; SameSite=Strict; Path=/; Max-Age=300; Secure`'
+      schema: { type: string }
+    SetSessionClearPreauthCookie:
+      description: |
+        Два заголовка `Set-Cookie` в одном ответе:
+        `admin_session=<opaque>; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800; Secure`
+        и `admin_preauth=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`.
+      schema: { type: string }
+    ClearSessionCookie:
+      description: '`admin_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` и `admin_preauth=; …; Max-Age=0`'
+      schema: { type: string }
+
+  parameters:
+    OwnerId:
+      name: owner_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/EntityId' }
+    TicketId:
+      name: ticket_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/TicketNumber' }
+    ActionRequired:
+      name: action_required
+      in: query
+      description: '`true` — только требующие действий'
+      schema: { type: boolean, default: false }
+    TicketStatusFilter:
+      name: status
+      in: query
+      description: 'Фильтр по статусу; опущен — все обращения'
+      schema: { $ref: '#/components/schemas/TicketStatus' }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque-курсор из `next_cursor`; для первой страницы не передаётся
+      schema: { type: string, minLength: 1 }
+
+  schemas:
+    EntityId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Текстовый идентификатор сущности.
+    TicketNumber:
+      type: string
+      pattern: '^[0-9]{1,12}$'
+      example: '2419'
+      description: Номер обращения — десятичная запись `tickets_seq`.
+    NextCursor:
+      type: [string, 'null']
+      description: '`null` — страниц больше нет'
+    Password:
+      type: string
+      minLength: 12
+      maxLength: 64
+      pattern: '^[\x20-\x7E]+$'
+      writeOnly: true
+      description: Печатные символы ASCII, 12–64
+    TotpCode:
+      type: string
+      pattern: '^[0-9]{6}$'
+      description: 6 цифр
+    TotpSetup:
+      type: object
+      required: [login, otpauth_uri, secret]
+      properties:
+        login: { type: string }
+        otpauth_uri:
+          type: string
+          format: uri
+          description: Содержимое QR-кода
+        secret:
+          type: string
+          example: JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP
+          description: Base32 для ручного ввода
+        qr_png_base64:
+          type: string
+          contentEncoding: base64
+          contentMediaType: image/png
+          description: QR-код с `otpauth_uri`, сформированный на сервере без внешних запросов
+    AdminSession:
+      type: object
+      required: [login, expires_at]
+      properties:
+        login: { type: string }
+        expires_at: { type: string, format: date-time }
+    LoginPending:
+      type: object
+      required: [login]
+      properties:
+        login: { type: string }
+    SubscriptionPlan:
+      type: string
+      enum: [calendar_month, three_months, year]
+    SubscriptionStatus:
+      type: string
+      enum: [awaiting_invoices, checking_payment, expired, invoices_sent, premium_active]
+    InvoiceStatus:
+      type: string
+      enum: [open, paid, superseded]
+    InvoiceUrl:
+      type: string
+      format: uri
+      description: '`https://yookassa.ru/my/i/<id>/l`, `<id>` — латинские буквы и цифры; иное — `422 invoice_url_invalid`'
+    Invoice:
+      type: object
+      required: [id, owner_id, plan, yk_ref, url, status, clicked_at, created_at, updated_at]
+      properties:
+        id: { $ref: '#/components/schemas/EntityId' }
+        owner_id: { $ref: '#/components/schemas/EntityId' }
+        plan: { $ref: '#/components/schemas/SubscriptionPlan' }
+        yk_ref:
+          type: string
+          pattern: '^[A-Za-z0-9]+$'
+          description: '`<id>` из ссылки ЮКассы'
+        url:
+          type: string
+          format: uri
+          example: https://yookassa.ru/my/i/4F2K9x/l
+        status: { $ref: '#/components/schemas/InvoiceStatus' }
+        clicked_at:
+          type: [string, 'null']
+          format: date-time
+          description: 'Когда пользователь открыл счёт; `null` — не открывал'
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    InvoicesPutRequest:
+      type: object
+      required: [calendar_month, three_months, year]
+      additionalProperties: false
+      properties:
+        calendar_month: { $ref: '#/components/schemas/InvoiceUrl' }
+        three_months: { $ref: '#/components/schemas/InvoiceUrl' }
+        year: { $ref: '#/components/schemas/InvoiceUrl' }
+    InvoicesPutResponse:
+      type: object
+      required: [invoices, premium_status]
+      properties:
+        invoices:
+          type: array
+          items: { $ref: '#/components/schemas/Invoice' }
+          description: Счета со статусом `open` после сохранения
+        premium_status: { $ref: '#/components/schemas/PremiumStatus' }
+    PremiumStatus:
+      type: object
+      required: [owner_id, status, premium_from, premium_until, updated_at]
+      properties:
+        owner_id: { $ref: '#/components/schemas/EntityId' }
+        status: { $ref: '#/components/schemas/SubscriptionStatus' }
+        premium_from:
+          type: [string, 'null']
+          format: date-time
+          description: 'Только при `premium_active`, иначе `null`'
+        premium_until:
+          type: [string, 'null']
+          format: date-time
+          description: 'Только при `premium_active`, иначе `null`'
+        updated_at: { type: string, format: date-time, description: Время последней смены статуса }
+    UserCore:
+      type: object
+      description: Пользователь без счетов — общая часть строки списка, карточки пользователя и краткой карточки в обращении
+      required: [owner_id, username, account_number, premium_status, last_seen_at]
+      properties:
+        owner_id: { $ref: '#/components/schemas/EntityId' }
+        username:
+          type: [string, 'null']
+          example: mila_k
+          description: 'Без префикса `@`; `null` — аккаунта с паролем нет'
+        account_number:
+          type: [integer, 'null']
+          description: '`null` — номер не присвоен'
+        premium_status: { $ref: '#/components/schemas/PremiumStatus' }
+        last_seen_at:
+          type: [string, 'null']
+          format: date-time
+          description: 'Последняя активность; `null` — не заходил'
+    User:
+      allOf:
+        - $ref: '#/components/schemas/UserCore'
+        - type: object
+          required: [open_invoices]
+          properties:
+            open_invoices:
+              type: array
+              items: { $ref: '#/components/schemas/Invoice' }
+              description: Счета со статусом `open`; пустой массив, если открытых нет
+      description: Пользователь. Строка списка и ядро карточки — одна сущность
+    UserDetail:
+      allOf:
+        - $ref: '#/components/schemas/UserCore'
+        - type: object
+          required: [invoices, status_history, tickets]
+          properties:
+            invoices:
+              type: array
+              items: { $ref: '#/components/schemas/Invoice' }
+              description: Вся история счетов, новые сверху
+            status_history:
+              type: array
+              maxItems: 5
+              items: { $ref: '#/components/schemas/StatusEvent' }
+              description: Последние 5 записей, новые сверху
+            tickets:
+              type: array
+              items: { $ref: '#/components/schemas/Ticket' }
+              description: Обращения пользователя
+    StatusEvent:
+      type: object
+      required: [id, status, note, invoice_id, actor, created_at]
+      properties:
+        id:
+          type: integer
+          description: Номер записи в журнале; целое — см. §6.1 `docs/admin-api.md`
+        status: { $ref: '#/components/schemas/SubscriptionStatus' }
+        note:
+          type: [string, 'null']
+          description: Каноническое пояснение из фиксированного словаря сервиса
+        invoice_id:
+          oneOf:
+            - $ref: '#/components/schemas/EntityId'
+            - type: 'null'
+        actor:
+          type: string
+          enum: [system, admin]
+        created_at: { type: string, format: date-time }
+    TicketStatus:
+      type: string
+      enum: [new, in_progress, waiting_for_user, closed]
+    Ticket:
+      type: object
+      description: Обращение. Строка очереди и ядро разбора — одна сущность
+      required: [id, owner_id, username, subject, status, created_at, taken_at, closed_at, updated_at]
+      properties:
+        id: { $ref: '#/components/schemas/TicketNumber' }
+        owner_id: { $ref: '#/components/schemas/EntityId' }
+        username: { type: [string, 'null'], description: '`null` — аккаунта с паролем нет' }
+        subject: { type: string }
+        status: { $ref: '#/components/schemas/TicketStatus' }
+        created_at: { type: string, format: date-time }
+        taken_at:
+          type: [string, 'null']
+          format: date-time
+          description: '`null` — ещё не взято'
+        closed_at:
+          type: [string, 'null']
+          format: date-time
+          description: '`null` — открыто'
+        updated_at: { type: string, format: date-time, description: Основа сортировки очереди }
+    MessageKind:
+      type: string
+      enum: [user_message, admin_reply, internal_note, system]
+    TicketMessage:
+      type: object
+      required: [id, ticket_id, kind, body, created_at]
+      properties:
+        id:
+          type: integer
+          description: Номер сообщения; целое — см. §6.1 `docs/admin-api.md`
+        ticket_id: { $ref: '#/components/schemas/TicketNumber' }
+        kind: { $ref: '#/components/schemas/MessageKind' }
+        body: { type: string, minLength: 1, maxLength: 10000 }
+        created_at: { type: string, format: date-time }
+    TicketDetail:
+      allOf:
+        - $ref: '#/components/schemas/Ticket'
+        - type: object
+          required: [messages]
+          properties:
+            messages:
+              type: array
+              items: { $ref: '#/components/schemas/TicketMessage' }
+              description: От старых к новым
+    TicketCard:
+      allOf:
+        - $ref: '#/components/schemas/TicketDetail'
+        - type: object
+          required: [user]
+          properties:
+            user: { $ref: '#/components/schemas/UserCore' }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - invalid_credentials
+            - invalid_totp
+            - preauth_required
+            - unauthorized
+            - admin_totp_not_confirmed
+            - not_found
+            - account_already_exists
+            - registration_not_pending
+            - invoice_not_found
+            - invoice_not_presented
+            - invoice_not_open
+            - premium_not_active
+            - no_presented_invoices
+            - ticket_not_takeable
+            - invoice_url_invalid
+            - rate_limited
+            - internal_error
+        message: { type: string }
+        details:
+          description: Дополнительные сведения; состав определяется кодом ошибки
+          oneOf:
+            - type: object
+              additionalProperties: false
+              properties:
+                invoice_status: { $ref: '#/components/schemas/InvoiceStatus' }
+            - type: object
+              additionalProperties: false
+              properties:
+                retry_after_seconds: { type: integer, minimum: 1, maximum: 30 }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/Error' }
+    RateLimitedError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          required: [error]
+          properties:
+            error:
+              type: object
+              required: [details]
+              properties:
+                details:
+                  type: object
+                  required: [retry_after_seconds]
+                  properties:
+                    retry_after_seconds: { type: integer, minimum: 1, maximum: 30 }
+
+  responses:
+    InvalidRequest:
+      description: Запрос не прошёл схему (`invalid_request`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    InvalidCredentials:
+      description: Неверный логин или пароль (`invalid_credentials`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    InvalidTotp:
+      description: Неверный код TOTP (`invalid_totp`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    LoginStep2Unauthorized:
+      description: Неверный код (`invalid_totp`) или нет препаут-cookie (`preauth_required`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Unauthorized:
+      description: Сессии нет, она истекла или отозвана (`unauthorized`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    TotpNotConfirmed:
+      description: Сессия есть, но TOTP-ключ в БД не подтверждён (`admin_totp_not_confirmed`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error:
+              code: admin_totp_not_confirmed
+              message: Завершите настройку двухфакторной аутентификации
+    NotFound:
+      description: Объект не найден (`not_found`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    AccountExists:
+      description: Администратор уже создан и подтверждён (`account_already_exists`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    RegistrationNotPending:
+      description: Нет неподтверждённого аккаунта (`registration_not_pending`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    RateLimited:
+      description: Блокировка счётчика попыток (`rate_limited`)
+      headers:
+        Retry-After:
+          description: Секунды до следующей попытки — то же значение, что `details.retry_after_seconds`
+          schema: { type: integer, minimum: 1, maximum: 30 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RateLimitedError' }
+          example:
+            error:
+              code: rate_limited
+              message: Слишком много попыток. Повторите позже.
+              details: { retry_after_seconds: 27 }
+    ServerError:
+      description: Внутренняя ошибка сервиса (`internal_error`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
